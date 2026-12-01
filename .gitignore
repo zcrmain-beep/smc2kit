@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.smc2
+_parsed/
+_parsed*/
+_check/
+*.snapshot.json
+*.backup
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
