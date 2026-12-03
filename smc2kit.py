@@ -497,16 +497,22 @@ def cmd_patch(args):
         for i in range(start + 1, len(lines)):
             if re.match(r'^\+GN=', lines[i].strip()):
                 end = i; break
-        extra = ''
-        if scope == 'VAR_GLOBAL':
-            extra = '\tNTP=PublicationOnly'
+        # 插在组内最后一条变量之后：跳过尾部空串，否则会多一个空行、
+        # 并把文件结尾原有的 \r\n 吃掉
+        insert_at = end
+        while insert_at > start + 1 and lines[insert_at - 1].strip() == '':
+            insert_at -= 1
+        # NTP 是"发布到上位机"的标记，只有接口变量才带，普通变量不该有，
+        # 因此默认不加，用 --ntp 显式指定
+        ntp_part = '\tNTP=PublicationOnly' if getattr(args, 'ntp', False) else ''
         # VAR_INPUT / VAR_OUTPUT / VAR_IN_OUT 必须有 Ord，否则 Function/FB 的实参顺序会乱
         ord_part = ''
         if scope in ('VAR_INPUT', 'VAR_OUTPUT', 'VAR_IN_OUT'):
             used = [int(x) for x in re.findall(r'\bOrd=(\d+)', '\n'.join(lines[start:end]))]
             ord_part = '\tOrd=%d' % (max(used) + 1 if used else 0)
-        newline = f'++D={args.type}\tN={args.name}{ord_part}\tG={scope}{extra}'
-        lines.insert(end, newline)
+        # 字段顺序照工程实际规范：D → N → Ord/NTP → G
+        newline = f'++D={args.type}\tN={args.name}{ord_part}{ntp_part}\tG={scope}'
+        lines.insert(insert_at, newline)
         new = '\r\n'.join(lines).encode('utf-8')
         change_entry = entry
         z.close()
@@ -922,6 +928,14 @@ def cmd_patch(args):
                         'FileNameWithoutExtension="' + k['pbs'], ps, count=1)
             edits[f'{base}/{pbs_id}.xml'] = ps.encode('utf-8')
 
+        # DebugProgramSetting：模板子树里带了这个子实体并换了新 id，必须一并建 xml，
+        # 否则 oem 指向一个不存在的文件（内容只有一行 Flag，Sysmac 用它存调试配置）
+        dps_id = id_of('DebugProgramSetting')
+        if dps_id:
+            dps = ('\ufeff<?xml version="1.0" encoding="utf-8"?>\r\n'
+                   '<data>\r\n  <DebugProgramSetting Flag="False" />\r\n</data>')
+            edits[f'{base}/{dps_id}.xml'] = dps.encode('utf-8')
+
         # 挂任务：任务 XML + oem 的 NexAssociatedProgram
         if args.task:
             # 任务 XML 加 AssociatedProgramData
@@ -1052,6 +1066,8 @@ def main():
     v.add_argument('--type', required=True)
     v.add_argument('--group', default='VAR', help='兼容旧参数：组头名')
     v.add_argument('--scope', help='行内 G 值：VAR/VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT/VAR_EXTERNAL/VAR_GLOBAL')
+    v.add_argument('--ntp', action='store_true',
+                   help='带 NTP=PublicationOnly（仅上位机接口变量需要，普通变量不要加）')
     v.set_defaults(func=cmd_patch)
 
     i = qs.add_parser('io', help='改 IO 映射变量名（全局变量表中的 AT=ECAT:// 行）')

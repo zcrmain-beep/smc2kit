@@ -49,9 +49,9 @@ python smc2kit.py xref "Chop_Status" --out _parsed --write-only
 # 3. 改一处设置（IP 会同步四处）
 python smc2kit.py patch setting "工程.smc2" --out "工程_new.smc2" --ip 192.168.0.50
 
-# 4. 新建一个程序并挂到任务
+# 4. 新建一个程序并挂到任务（任务名每个工程不同，先 parse 查「任务分布」）
 python smc2kit.py patch newpou "工程_new.smc2" --out "工程_new2.smc2" \
-  --name TestPrg --kind program --task PrimaryTask1
+  --name TestPrg --kind program --task <你的任务名>
 
 # 5. 对比，确认只动了预期文件
 python smc2kit.py snapshot "工程.smc2" "工程_new2.smc2"
@@ -76,6 +76,9 @@ python smc2kit.py snapshot "工程.smc2" "工程_new2.smc2"
 5. `VAR_OUTPUT` 要写在 `VAR_INPUT` 组头下、行内标 `G=VAR_OUTPUT`。
 6. FB / Function 的输入输出必须带 `Ord`，否则实参顺序会乱。
 7. ARRAY 类型写小写 `byte` / `bool`。
+8. 新建 POU 会一并生成四个 xml（含 `DebugProgramSetting`），但**不写 `NextTransferInformation`**，需在 Sysmac 里编译后做一次全量传送配置。
+9. 全局标题的 `NTP=PublicationOnly` 只有上位机接口变量需要，普通变量别加（`--ntp` 才加）。
+10. `--task` 的任务名各工程不同，照抄示例会报「未找到任务实体」。
 
 ## 目录
 
