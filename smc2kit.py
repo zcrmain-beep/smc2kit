@@ -399,6 +399,12 @@ def cmd_patch(args):
         members = []
         for spec in args.member:
             parts = spec.split(':')
+            _mt = (parts[1] if len(parts) > 1 else '').strip()
+            _mu = _mt.upper().replace(' ', '')
+            if _mu == 'STRING' or _mu.endswith(' OF STRING'):
+                raise SystemExit(
+                    f'成员 {parts[0]} 的类型写成 {_mt}，STRING 必须带长度（如 STRING[24]），'
+                    f'否则 Sysmac 编译报“字符串类型必须指定大小”')
             members.append((parts[0], parts[1], parts[2] if len(parts) > 2 else ''))
 
         # 枚举成员在 Sysmac 里是全工程唯一的：与已有类型成员或变量同名会编译报错
@@ -461,14 +467,40 @@ def cmd_patch(args):
 
     if args.what == 'vars':
         if args.pou == 'GLOBAL':
+            # 多控制器工程（P1/P2）里每台 PLC 各有一张全局变量表，按 Device 子树区分
+            cands = []
+            seen_g = set()
+            for dev in root.iter('Entity'):
+                if dev.get('type') != 'Device':
+                    continue
+                for el in dev.iter('Entity'):
+                    if el.get('type') == 'Variables' and el.get('subtype') == 'Global' \
+                            and el.get('id') not in seen_g:
+                        seen_g.add(el.get('id'))
+                        cands.append((dev.get('name'), el.get('id')))
             ent = None
-            for el in root.iter('Entity'):
-                if el.get('type') == 'Variables' and el.get('subtype') == 'Global':
-                    ent = el; break
-            if ent is None:
-                raise SystemExit('未找到全局变量表')
-            vid = ent.get('id')
-            owner = 'GLOBAL'
+            want = getattr(args, 'controller', None)
+            if want:
+                hit = [c for c in cands if c[0] == want]
+                if not hit:
+                    names_ = ', '.join(str(c[0]) for c in cands) or '（未找到任何全局变量表）'
+                    raise SystemExit(f'没有名为 {want} 的控制器，可选：{names_}')
+                vid = hit[0][1]
+            elif len(cands) > 1:
+                names_ = ', '.join(str(c[0]) for c in cands)
+                raise SystemExit(
+                    f'这个工程有 {len(cands)} 台控制器，各有独立全局变量表（{names_}），'
+                    f'必须用 --controller 指定加到哪一张，否则可能加错 PLC')
+            elif len(cands) == 1:
+                vid = cands[0][1]
+            else:
+                for el in root.iter('Entity'):
+                    if el.get('type') == 'Variables' and el.get('subtype') == 'Global':
+                        ent = el; break
+                if ent is None:
+                    raise SystemExit('未找到全局变量表')
+                vid = ent.get('id')
+            owner = 'GLOBAL' if not want else f'GLOBAL({want})'
         else:
             p = find_pou(z, base, root, args.pou)
             if not p or not p['var_ids']:
@@ -497,6 +529,15 @@ def cmd_patch(args):
         for i in range(start + 1, len(lines)):
             if re.match(r'^\+GN=', lines[i].strip()):
                 end = i; break
+        # 裸 STRING 写进去能过工具，但 Sysmac 编译必然报“字符串类型必须指定大小”，
+        # 与其让人到编译阶段才发现，不如这里直接拦住
+        _t = (args.type or '').strip()
+        _tu = _t.upper().replace(' ', '')
+        if _tu == 'STRING' or _tu.endswith(' OF STRING'):
+            raise SystemExit(
+                f'STRING 必须带长度：写 STRING[24] 这样，不能只写 {_t}。'
+                f'否则 Sysmac 编译报“字符串类型必须指定大小”')
+
         # 插在组内最后一条变量之后：跳过尾部空串，否则会多一个空行、
         # 并把文件结尾原有的 \r\n 吃掉
         insert_at = end
@@ -640,15 +681,50 @@ def cmd_patch(args):
             log.append(f'  {label or field} = {value}（{cnt} 处）')
             return cnt
 
-        # 定位控制器设置实体
-        def ent_file(etype):
-            for el in root.iter('Entity'):
-                if el.get('type') == etype:
-                    return f"{base}/{el.get('id')}.xml"
-            return None
+        # 定位控制器设置实体。多控制器工程（P1/P2 两台 PLC 同一个工程）里
+        # 每台控制器各有一套设置，必须按 Device 子树区分，否则只会改到第一台
+        def ent_files(etype):
+            """返回 [(控制器名, xml 路径)]；不在任何 Device 下的也算一个 None"""
+            out = []
+            seen = set()
 
-        eip_file = ent_file('NexControllerSetupEipSetting')
-        opc_file = ent_file('OpcUaServerSetting')
+            def walk_dev(node):
+                for el in node.iter('Entity'):
+                    if el.get('type') == etype and el.get('id') not in seen:
+                        seen.add(el.get('id'))
+                        out.append((node.get('name') if node is not root else None,
+                                    f"{base}/{el.get('id')}.xml"))
+
+            for dev in root.iter('Entity'):
+                if dev.get('type') == 'Device':
+                    walk_dev(dev)
+            if not out:
+                for el in root.iter('Entity'):
+                    if el.get('type') == etype:
+                        out.append((None, f"{base}/{el.get('id')}.xml"))
+                        break
+            return out
+
+        def ent_file(etype, label=''):
+            cands = ent_files(etype)
+            if not cands:
+                return None
+            want = getattr(args, 'controller', None)
+            if want:
+                hit = [c for c in cands if c[0] == want]
+                if not hit:
+                    names_ = ', '.join(str(c[0]) for c in cands)
+                    raise SystemExit(f'没有名为 {want} 的控制器，可选：{names_}')
+                return hit[0][1]
+            if len(cands) > 1:
+                names_ = ', '.join(str(c[0]) for c in cands)
+                raise SystemExit(
+                    f'这个工程有 {len(cands)} 套{label or etype}（控制器：{names_}），'
+                    f'必须用 --controller 指定改哪一个，否则可能改错设备')
+            return cands[0][1]
+
+        eip_file = ent_file('NexControllerSetupEipSetting', ' EtherNet/IP 端口设置')
+        opc_file = ent_file('OpcUaServerSetting', ' OPC UA 设置')
         if eip_file is None:
             raise SystemExit('未找到内置EtherNet/IP端口设置实体')
 
@@ -695,22 +771,29 @@ def cmd_patch(args):
             # 注意：不能拿 CurrentValue 的旧值去推断这两处。如果工程之前只改过界面那处
             # （CurrentValue=.99 而 Address/ArchiveData 还是 .10），用 .99 去搜会命中 0 处，
             # 悄悄留下不一致配置。所以各处自己取自己的旧值。
-            conn = [n for n in names_search(z, 'EipConnectionSetting')]
-            if not conn:
+            # 连接设置同样按控制器定位：多控制器工程里 P1/P2 各有一条，
+            # 取第一条会把 IP 改到另一台 PLC 的连接配置上（对端地址被写成本机，连接直接断）
+            conn_file = ent_file('EipConnectionSetting', ' EIP 连接设置')
+            if not conn_file:
                 raise SystemExit('未找到 EipConnectionSetting 实体')
-            conn_file = conn[0]
             s = edits.get(conn_file) or get_text(conn_file)
 
             ip_re = r'\d{1,3}(?:\.\d{1,3}){3}'
             old_addr = None
+            peer_ip = None
             ma0 = re.search(r'Address="(' + ip_re + r')"', s)
             if ma0:
                 old_addr = ma0.group(1)
                 s = s.replace(f'Address="{old_addr}"', f'Address="{new_ip}"', 1)
                 edits[conn_file] = s
-                log.append(f'  EIP连接 Address：{old_addr} -> {new_ip}')
+                log.append(f'  EIP连接本机 Address：{old_addr} -> {new_ip}')
+                # 本机地址之外的第一个 IP 视为对端（双控制器工程用来判断 ArchiveData 是否有效）
+                for a in re.findall(r'Address="(' + ip_re + r')"', s):
+                    if a not in (old_addr, new_ip):
+                        peer_ip = a
+                        break
             else:
-                log.append('  EIP连接 Address：本工程无此属性')
+                log.append('  EIP连接本机 Address：本工程无此属性')
 
             # ArchiveData：base64 → bytes → ASCII/小端双格式替换 → base64
             # 旧值优先取 Address 的旧值（同一台设备的端口配置），没有再退回 CurrentValue
@@ -726,26 +809,75 @@ def cmd_patch(args):
                 n_ascii = raw.count(arch_old.encode('ascii'))
                 n_bin = raw.count(ob)
                 if n_ascii == 0 and n_bin == 0:
-                    raise SystemExit(
-                        f'ArchiveData 里找不到旧 IP {arch_old}，无法保证配置一致，已回滚。\n'
-                        f'请先用 Sysmac 打开工程确认端口 IP，再重试')
-                b64 = base64.b64encode(out).decode('ascii')
-                s2 = s[:ma.start(1)] + b64 + s[ma.end(1):]
-                edits[conn_file] = s2
-                log.append(f'  ArchiveData：{arch_old} -> {new_ip}（ASCII {n_ascii} 处 + 小端 {n_bin} 处）')
+                    # 双控制器工程里，非主控那台（如 P2）的连接快照可能只缓存对端地址、
+                    # 不含本机 IP。此时若快照里能找到对端，说明快照本身有效，跳过即可；
+                    # 本机和对端都找不到，才是旧值判断错了
+                    peer_in = 0
+                    if peer_ip:
+                        pb = bytes(int(x) for x in peer_ip.split('.'))[::-1]
+                        peer_in = raw.count(peer_ip.encode('ascii')) + raw.count(pb)
+                    if peer_in:
+                        log.append(f'  ArchiveData：不含本机 {arch_old}（该连接只缓存对端 {peer_ip}），已跳过')
+                    else:
+                        raise SystemExit(
+                            f'ArchiveData 里找不到旧 IP {arch_old}，无法保证配置一致，已回滚。\n'
+                            f'请先用 Sysmac 打开工程确认端口 IP，再重试')
+                else:
+                    b64 = base64.b64encode(out).decode('ascii')
+                    s2 = s[:ma.start(1)] + b64 + s[ma.end(1):]
+                    edits[conn_file] = s2
+                    log.append(f'  ArchiveData：{arch_old} -> {new_ip}（ASCII {n_ascii} 处 + 小端 {n_bin} 处）')
             else:
                 log.append('  ArchiveData：本工程无此属性')
 
+            # 3.5) 对端引用同步：别的控制器的连接配置里如果把旧 IP 当对端，
+            # 改了本机 IP 后也要跟着改，否则那台的连接直接失效
+            ref_old = old_addr or old_ip
+            for dev_name, of in ent_files('EipConnectionSetting'):
+                if of == conn_file:
+                    continue
+                os_ = edits.get(of) or get_text(of)
+                n_new, cnt = re.subn(r'Address="' + re.escape(ref_old) + r'"',
+                                     f'Address="{new_ip}"', os_)
+                if not cnt:
+                    continue
+                ma2 = re.search(r'ArchiveData="([^"]+)"', n_new)
+                if ma2:
+                    try:
+                        raw2 = base64.b64decode(ma2.group(1))
+                        oo = bytes(int(x) for x in ref_old.split('.'))[::-1]
+                        nn = bytes(int(x) for x in new_ip.split('.'))[::-1]
+                        out2 = raw2.replace(ref_old.encode('ascii'), new_ip.encode('ascii')).replace(oo, nn)
+                        if len(out2) == len(raw2):
+                            b642 = base64.b64encode(out2).decode('ascii')
+                            n_new = n_new[:ma2.start(1)] + b642 + n_new[ma2.end(1):]
+                    except Exception:
+                        pass
+                edits[of] = n_new
+                log.append(f'  对端引用同步（{dev_name or "未命名"}）：{ref_old} -> {new_ip}（{cnt} 处）')
+
             # 4) CommunicationSetting 的 CommsRemortIPAddress
-            comm = [n for n in z.namelist() if n.endswith('.CommunicationSetting')]
-            if comm:
-                cf = comm[0]
-                s = edits.get(cf) or get_text(cf)
-                new_s, cnt = re.subn(r'(<CommsRemortIPAddress>\s*)([^<]*?)\s*(</CommsRemortIPAddress>)',
-                                     lambda m: m.group(1) + new_ip + m.group(3), s)
-                if cnt:
-                    edits[cf] = new_s
-                    log.append(f'  CommsRemortIPAddress = {new_ip}（{cnt} 处）')
+            comm_files = [n for n in z.namelist() if n.endswith('.CommunicationSetting')]
+            if comm_files:
+                # 一个工程里可能有多个 CommunicationSetting（空模板一份、实际配置一份），
+                # 拿第一份容易改到空值上。逐个看：只有值正好等于本机旧 IP 的才改，
+                # 空值和不相关网段的地址一律不动
+                hit_comm = 0
+                for cf in comm_files:
+                    s = edits.get(cf) or get_text(cf)
+                    cur = re.search(r'<CommsRemortIPAddress>\s*([^<]*?)\s*</CommsRemortIPAddress>', s)
+                    cur_ip = (cur.group(1).strip() if cur else '')
+                    if not cur_ip or cur_ip != ref_old:
+                        continue
+                    new_s, cnt = re.subn(r'(<CommsRemortIPAddress>\s*)([^<]*?)\s*(</CommsRemortIPAddress>)',
+                                         lambda m: m.group(1) + new_ip + m.group(3), s)
+                    if cnt:
+                        edits[cf] = new_s
+                        hit_comm += cnt
+                if hit_comm:
+                    log.append(f'  CommsRemortIPAddress = {new_ip}（{hit_comm} 处，与旧 IP 相同才改）')
+                else:
+                    log.append(f'  CommsRemortIPAddress：没有指向 {ref_old} 的条目，未改')
             else:
                 log.append('  CommunicationSetting：未找到')
 
@@ -801,7 +933,10 @@ def cmd_patch(args):
         for m in re.finditer(r'<Entity type="' + etype + r'" subtype="StructuredText" id="([^"]+)"', oem_raw):
             tmpl = m.group(1); break
         if not tmpl:
-            raise SystemExit(f'工程中找不到 {etype}/StructuredText 模板实体')
+            raise SystemExit(
+                f'本工程里没有任何 {etype}（StructuredText）可作模板，无法新建。\n'
+                f'新建是从同类 POU 复制实体结构再改，所以底版里至少要有一个同类 POU。\n'
+                f'解决办法：先在 Sysmac 里手工建一个空的 {etype}，或在有该类 POU 的工程上做底版。')
         # 只要有任何实体（POU / 变量组 / 任务）同名就拒绝，避免产生重名符号
         if re.search(r'\bname="' + re.escape(pname) + r'"', oem_raw):
             raise SystemExit(f'工程中已存在同名实体：{pname}')
@@ -1068,6 +1203,7 @@ def main():
     v.add_argument('--scope', help='行内 G 值：VAR/VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT/VAR_EXTERNAL/VAR_GLOBAL')
     v.add_argument('--ntp', action='store_true',
                    help='带 NTP=PublicationOnly（仅上位机接口变量需要，普通变量不要加）')
+    v.add_argument('--controller', help='--pou GLOBAL 且工程有多台控制器时，指定加到哪一个（如 P1/P2）')
     v.set_defaults(func=cmd_patch)
 
     i = qs.add_parser('io', help='改 IO 映射变量名（全局变量表中的 AT=ECAT:// 行）')
@@ -1093,6 +1229,7 @@ def main():
     stp.add_argument('--field', help='字段模式：XML 字段名')
     stp.add_argument('--value', help='字段模式：新值')
     stp.add_argument('--list-fields', nargs='?', const='eip', help='列出可改字段，可跟 eip / opc')
+    stp.add_argument('--controller', help='多控制器工程（如 P1/P2）指定改哪一个；只有一个控制器时可省略')
     stp.add_argument('--filter', help='配合 --list-fields 过滤字段名')
     stp.set_defaults(func=cmd_patch)
 
