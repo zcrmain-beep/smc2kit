@@ -1,0 +1,31 @@
+{
+  "name": "dsh-smc2kit",
+  "version": "1.0.0",
+  "description": "DeepSeek Harness plugin that bundles the smc2kit skill for reading and writing Omron Sysmac Studio .smc2 projects.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zcrmain-beep/smc2kit.git"
+  },
+  "keywords": ["deepseek-harness", "dsh-plugin", "dsh-bundle", "smc2kit", "sysmac", "skill"],
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "SKILL.md",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "references",
+    "scripts"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}
