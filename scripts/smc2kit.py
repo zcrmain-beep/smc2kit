@@ -3,8 +3,12 @@
 parse / xref / snapshot 只读；patch 定点写入（code / vars / dtype / param / io / setting）
 用法见同目录 使用说明.md
 """
-import sys, os, re, json, zipfile, hashlib, argparse, base64
+import sys, os, re, json, zipfile, hashlib, argparse, base64, tempfile
 import xml.etree.ElementTree as ET
+try:
+    from smc_crypto import decrypt_bytes as _decrypt_bytes
+except Exception:  # 旧环境/单独拷贝脚本时仍可解析未加密工程
+    _decrypt_bytes = None
 
 POU_TYPES = {'Program', 'FunctionBlock', 'Function'}
 # 梯形图导出的行统一加这个前缀，仅供阅读；xref 会跳过，不影响 ST 变量的读写判断
@@ -81,6 +85,93 @@ def load_project(smc2):
     base = oem.split('/')[0]
     root = ET.fromstring(z.read(oem))
     return z, base, root
+
+
+def _is_encrypted_zip(z):
+    names = z.namelist()
+    return any(n.endswith('.oemc') for n in names) or any(n.endswith('.datc') for n in names)
+
+
+def _verify_password(z, password):
+    dtfs = [n for n in z.namelist() if n.endswith('.dtf')]
+    if dtfs:
+        try:
+            raw = _decrypt_bytes(z.read(dtfs[0]), password)
+        except Exception as e:
+            raise RuntimeError('工程密码错误') from e
+        if b'DecryptTest' not in raw:
+            raise RuntimeError('工程密码错误')
+        return
+    oemcs = [n for n in z.namelist() if n.endswith('.oemc')]
+    if not oemcs:
+        raise RuntimeError('未找到加密工程清单')
+    try:
+        raw = _decrypt_bytes(z.read(oemcs[0]), password)
+    except Exception as e:
+        raise RuntimeError('工程密码错误') from e
+    if b'<sysmac' not in raw[:200]:
+        raise RuntimeError('工程密码错误')
+
+
+def decrypt_project(src, password, dst):
+    """把带工程文件密码的 .smc2 解密成普通 .smc2（不覆盖源文件）。"""
+    if _decrypt_bytes is None:
+        raise RuntimeError('缺少 smc_crypto.py，无法解密')
+    if os.path.abspath(src) == os.path.abspath(dst):
+        raise RuntimeError('输出路径不能与源文件相同')
+    zin = zipfile.ZipFile(src)
+    try:
+        if not _is_encrypted_zip(zin):
+            raise RuntimeError('该工程未加密，无需解密')
+        _verify_password(zin, password)
+        with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+            for n in zin.namelist():
+                if n.endswith('/'):
+                    continue
+                if n.endswith('.oemc'):
+                    zout.writestr(n[:-5] + '.oem', _decrypt_bytes(zin.read(n), password))
+                elif n.endswith('.datc'):
+                    zout.writestr(n[:-5] + '.xml', _decrypt_bytes(zin.read(n), password))
+                elif n.endswith('.dtf'):
+                    continue
+                elif n.endswith('.manifest'):
+                    raw = zin.read(n)
+                    try:
+                        txt = raw.decode('utf-8')
+                        txt = re.sub(r'\s+cryptoProviderName="[^"]*"', '', txt, count=1)
+                        raw = txt.encode('utf-8')
+                    except Exception:
+                        pass
+                    zout.writestr(n, raw)
+                else:
+                    zout.writestr(n, zin.read(n))
+    finally:
+        zin.close()
+    return dst
+
+
+def resolve_project(src, password=None):
+    """返回 (实际可读路径, 需清理的临时路径或 None)。加密工程会解密到临时文件。"""
+    z = zipfile.ZipFile(src)
+    try:
+        encrypted = _is_encrypted_zip(z)
+    finally:
+        z.close()
+    if not encrypted:
+        return src, None
+    if not password:
+        raise RuntimeError('工程已加密，请加 --password 提供工程文件密码')
+    fd, tmp = tempfile.mkstemp(prefix='smc2_dec_', suffix='.smc2')
+    os.close(fd)
+    try:
+        decrypt_project(src, password, tmp)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        raise
+    return tmp, tmp
 
 
 def walk_pous(root):
@@ -186,11 +277,22 @@ def parse_smc2(smc2, outdir):
 
     with open(os.path.join(outdir, 'index.json'), 'w', encoding='utf-8') as f:
         json.dump(index, f, ensure_ascii=False, indent=2)
+    z.close()
     return index
 
 
 def cmd_parse(args):
-    idx = parse_smc2(args.smc2, args.out)
+    actual, tmp = resolve_project(args.smc2, getattr(args, 'password', None))
+    try:
+        idx = parse_smc2(actual, args.out)
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    if tmp:
+        idx['source'] = os.path.abspath(args.smc2)
+        idx['project_md5'] = hashlib.md5(open(args.smc2, 'rb').read()).hexdigest()
+        with open(os.path.join(args.out, 'index.json'), 'w', encoding='utf-8') as f:
+            json.dump(idx, f, ensure_ascii=False, indent=2)
     print(f"解析完成：POU {len(idx['pous'])}，全局变量 {len(idx['globals'])}，zip 条目 {idx['entries']}")
     print(f"输出：{os.path.abspath(args.out)}")
     from collections import Counter
@@ -270,28 +372,43 @@ def cmd_xref(args):
 def md5_snapshot(smc2):
     """键统一去掉工程 GUID 前缀，跨版本可直接比对"""
     z = zipfile.ZipFile(smc2)
-    names = [n for n in z.namelist() if not n.endswith('/')]
-    oems = [n for n in names if n.endswith('.oem')]
-    pguid = oems[0].split('/')[0] if oems and '/' in oems[0] else ''
-    def norm(n):
-        parts = n.split('/')
-        if pguid and len(parts) > 1 and parts[0] == pguid:
-            n = '/'.join(parts[1:])
-        if pguid:
-            n = n.replace(pguid, '{PROJECT}')
-        return n
-    return {norm(n): hashlib.md5(z.read(n)).hexdigest() for n in names}
+    try:
+        names = [n for n in z.namelist() if not n.endswith('/')]
+        oems = [n for n in names if n.endswith('.oem')]
+        pguid = oems[0].split('/')[0] if oems and '/' in oems[0] else ''
+        def norm(n):
+            parts = n.split('/')
+            if pguid and len(parts) > 1 and parts[0] == pguid:
+                n = '/'.join(parts[1:])
+            if pguid:
+                n = n.replace(pguid, '{PROJECT}')
+            return n
+        return {norm(n): hashlib.md5(z.read(n)).hexdigest() for n in names}
+    finally:
+        z.close()
 
 
 def cmd_snapshot(args):
-    a = md5_snapshot(args.a)
+    pa = getattr(args, 'password', None)
+    pb = getattr(args, 'password_b', None) or pa
+    a_src, a_tmp = resolve_project(args.a, pa)
+    try:
+        a = md5_snapshot(a_src)
+    finally:
+        if a_tmp and os.path.exists(a_tmp):
+            os.remove(a_tmp)
     if not args.b:
         out = args.out or (os.path.splitext(args.a)[0] + '.snapshot.json')
         json.dump({'source': os.path.abspath(args.a), 'entries': a},
                   open(out, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
         print(f'快照 {len(a)} 条 → {out}')
         return
-    b = md5_snapshot(args.b)
+    b_src, b_tmp = resolve_project(args.b, pb)
+    try:
+        b = md5_snapshot(b_src)
+    finally:
+        if b_tmp and os.path.exists(b_tmp):
+            os.remove(b_tmp)
     only_a = sorted(set(a) - set(b))
     only_b = sorted(set(b) - set(a))
     changed = sorted(k for k in set(a) & set(b) if a[k] != b[k])
@@ -305,6 +422,16 @@ def cmd_snapshot(args):
                    'only_a': only_a, 'only_b': only_b, 'changed': changed},
                   open(args.out, 'w', encoding='utf-8'), ensure_ascii=False, indent=2)
         print(f'报告 → {args.out}')
+
+
+def cmd_decrypt(args):
+    if not args.password:
+        raise SystemExit('需要 --password')
+    out = args.out or (os.path.splitext(args.smc2)[0] + '.decrypted.smc2')
+    decrypt_project(args.smc2, args.password, out)
+    print(f'已解密 → {out}')
+    print('提示：解密后是普通 .smc2，可用 parse / xref / snapshot / patch；'
+          '如需再加密请在 Sysmac Studio 里另存为并勾选密码保护。')
 
 
 def esc_xml(s):
@@ -1166,7 +1293,9 @@ def main():
     sub = p.add_subparsers(dest='cmd', required=True)
 
     q = sub.add_parser('parse', help='解析工程为 JSON + 源码')
-    q.add_argument('smc2'); q.add_argument('out'); q.set_defaults(func=cmd_parse)
+    q.add_argument('smc2'); q.add_argument('out')
+    q.add_argument('--password', help='工程文件密码（加密工程用）')
+    q.set_defaults(func=cmd_parse)
 
     q = sub.add_parser('xref', help='交叉引用查询')
     q.add_argument('pattern'); q.add_argument('--out', default='_parsed')
@@ -1177,7 +1306,14 @@ def main():
     q = sub.add_parser('snapshot', help='快照或两版比对')
     q.add_argument('a'); q.add_argument('b', nargs='?')
     q.add_argument('--out'); q.add_argument('--limit', type=int, default=30)
+    q.add_argument('--password', help='A 工程密码（加密工程用）')
+    q.add_argument('--password-b', dest='password_b', help='B 工程密码；省略时沿用 --password')
     q.set_defaults(func=cmd_snapshot)
+
+    q = sub.add_parser('decrypt', help='解密带工程文件密码的 .smc2')
+    q.add_argument('smc2'); q.add_argument('--out')
+    q.add_argument('--password', required=True)
+    q.set_defaults(func=cmd_decrypt)
 
     q = sub.add_parser('patch', help='定点写入：code / vars / dtype / param / io / setting / newpou')
     qs = q.add_subparsers(dest='what', required=True)
@@ -1242,7 +1378,10 @@ def main():
     np.set_defaults(func=cmd_patch)
 
     args = p.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except RuntimeError as e:
+        raise SystemExit(f'错误：{e}')
 
 
 if __name__ == '__main__':

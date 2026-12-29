@@ -2,6 +2,22 @@
 
 每次改动都留一条，不覆盖历史。tag 与版本号对应，可回退到任一版本。
 
+## v1.2.0 · 2026-12-29
+
+**新增**
+
+- `parse` / `snapshot` 支持 `--password`（`snapshot` 另有 `--password-b`），可直接解析带“工程文件密码”的 `.smc2`。
+- 新增 `decrypt` 子命令，把加密工程解成普通 `.smc2`。
+- 新增 `scripts/smc_crypto.py`（纯 Python AES-128-CBC 解密，无第三方依赖）。
+- 支持 `kumquat` cryptoProvider 的工程文件密码：`.oemc` / `.datc` / `.dtf`；`key = MD5(password)`，固定 IV，PKCS#7。
+- 文档：补充工程文件密码与控制器用户账号的区别；MCP 接入说明改为通用客户端表述。
+
+**注意**
+
+- 本工具只解密读取，不负责把修改后的工程重新加密；需要再加密请在 Sysmac Studio 里另存为并勾选工程文件密码保护。
+- 数据保护 POU（`<EncryptedFile>`）仍无法解析，这是 POU 级保护，与工程文件密码不是一回事。
+- 工程文件密码的 KDF 较弱（`MD5(password)` + 固定 IV，无盐），弱密码可被离线字典攻击；建议使用强密码，并配合控制器用户认证 + 不传输程序源代码。
+
 ## v1.1.0 · 2026-12-03
 
 跨工程测试（test / 铂索 / Auto Connect / KNK v33 双控制器 / VED0917 / DD马达 六个工程，36 项回归全过）发现的问题：

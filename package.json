@@ -1,7 +1,7 @@
 {
   "name": "dsh-smc2kit",
-  "version": "1.0.0",
-  "description": "DeepSeek Harness plugin that bundles the smc2kit skill for reading and writing Omron Sysmac Studio .smc2 projects.",
+  "version": "1.2.0",
+  "description": "DeepSeek Harness plugin that bundles the smc2kit skill for reading and writing Omron Sysmac Studio .smc2 projects, including password-protected project files.",
   "license": "MIT",
   "repository": {
     "type": "git",

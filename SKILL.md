@@ -1,6 +1,6 @@
 ---
 name: smc2kit
-description: 读写欧姆龙 Sysmac Studio 的 .smc2 工程文件。用于解析工程结构、导出全部 POU 源码、查变量或功能块的声明与调用位置及读写方向、比对两个工程版本的差异、修改已有参数值、改控制器设置和 IO 映射变量名、新建程序/功能块/功能空壳、往已有 POU 写 ST 代码、给变量表加声明、新建 STRUCT/ENUM/UNION 数据类型。当用户提到 .smc2 文件、欧姆龙 NJ/NX 工程、Sysmac 工程、查某变量被谁写、对比工程版本、改轴参数、批量写代码或变量时使用。
+description: 读写欧姆龙 Sysmac Studio 的 .smc2 工程文件。用于解析工程结构、导出全部 POU 源码、查变量或功能块的声明与调用位置及读写方向、比对两个工程版本的差异、修改已有参数值、改控制器设置和 IO 映射变量名、新建程序/功能块/功能空壳、往已有 POU 写 ST 代码、给变量表加声明、新建 STRUCT/ENUM/UNION 数据类型；支持带工程文件密码的 .smc2（parse/snapshot --password，decrypt 解密）。当用户提到 .smc2 文件、欧姆龙 NJ/NX 工程、Sysmac 工程、查某变量被谁写、对比工程版本、改轴参数、批量写代码或变量时使用。
 agent_created: true
 ---
 
@@ -10,7 +10,7 @@ agent_created: true
 
 ## 前置确认
 
-1. 脚本位于本技能目录 `scripts/smc2kit.py`
+1. 脚本位于本技能目录 `scripts/smc2kit.py`（工程文件密码解密依赖同目录 `smc_crypto.py`）
 2. 需要 Python 3.8+，无第三方依赖
 3. 执行前先确认目标 `.smc2` 路径存在
 
@@ -43,6 +43,25 @@ python smc2kit.py parse <工程.smc2> <输出目录>
 ```
 
 输出 `index.json`（POU 清单、任务归属、全局变量、全部变量声明）和 `code\*.st`（全部源码，梯形图转等价 ST）。后续查询都依赖这一步的产物。
+
+### 带工程文件密码的 .smc2
+
+`parse` / `snapshot` 支持 `--password`；加密工程会先解密到临时文件，再按普通工程处理：
+
+```bash
+python smc2kit.py parse <加密工程.smc2> <输出目录> --password <工程密码>
+python smc2kit.py snapshot <A.smc2> <B.smc2> --password <A密码> [--password-b <B密码>]
+```
+
+也可以先解成普通工程（`--out` 不能与源相同）：
+
+```bash
+python smc2kit.py decrypt <加密工程.smc2> --out <解密后.smc2> --password <工程密码>
+```
+
+解出的普通工程可用 `parse` / `xref` / `snapshot` / `patch`。若要把修改后的工程再加密，在 Sysmac Studio 里另存为并勾选工程文件密码保护（本工具负责解密读取，不负责重新加密）。
+
+注意：这里解的是“另存为时勾选的工程文件密码”；控制器端的用户账号/密码（安全菜单里的“设置用户账号”）是另一套东西，和 `.smc2` 文件无关，`smc2kit` 也不连 PLC。
 
 ### 查引用
 
@@ -178,7 +197,7 @@ python smc2kit.py patch dtype <工程.smc2> --out <新.smc2> \
 5. **原工程永不覆盖**：`--out` 必须给新文件名，且不能与源相同（工具会拦截，同路径会把源工程截断成 0 字节）。改坏了不能回滚，动手前先 `snapshot`。
 5b. **挂任务的两个格式要求**：任务 XML 的 `AssociatedProgramData.IniFileTrackingId` 必须是 **32 位小写无横线**（等于 Program 实体 trackingId 去横线）；带横线时 Sysmac 编译能过但任务树里不显示该程序，极难发现。oem 里任务的 `NexAssociatedProgram` 缩进沿用同级已有条目。工具已处理。
 7. **`parse` 会清空输出目录里的旧 `.st`**：解析到同一目录时不会残留上一次的 POU，`xref` 不会搜到已删除的代码。
-8. **加密 POU 无法解析**：个别 POU 的代码体是 Sysmac 加密的 `<EncryptedFile>`，`parse` 会原样输出 XML，`xref` 搜不到其内容，属正常限制。
+8. **数据保护 POU 无法解析**：个别 POU 的代码体是 Sysmac 数据保护（Data Protection）加密的 `<EncryptedFile>`，`parse` 会原样输出 XML，`xref` 搜不到其内容。这是 POU 级数据保护，和“工程文件密码”不是一回事；后者用 `--password` 可解。
 9. **梯形图只做只读展示**：`parse` 导出的梯形图行统一带 `//[LD] ` 前缀（内容是 `LD:变量 ; ST:变量` 这种指令清单），`xref` 会跳过这些行，不影响 ST 变量的读写判断。梯形图本体不能用 `patch code` 改。
 6. **CRC 与 zip 完整性**：写回后跑一次 `snapshot` 和 `parse` 回读，确认只动了预期条目、源码能正常读出。
 

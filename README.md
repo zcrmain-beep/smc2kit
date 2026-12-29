@@ -9,6 +9,7 @@
 | 功能 | 命令 |
 |---|---|
 | 解包工程，导出全部 POU 源码 / 变量表 / 任务归属 | `parse` |
+| 解析带工程文件密码的 `.smc2`，或解密成普通工程 | `parse --password` / `snapshot --password` / `decrypt` |
 | 查变量或 FB 被谁用、在哪调用、是读还是写 | `xref` |
 | 对比两个工程的差异 | `snapshot` |
 | 改已有参数字段的数值 | `patch param` |
@@ -26,6 +27,7 @@
 - 改模块型号 / 增删模块 / 重建 PDO
 - 改梯形图本体（梯形图只做只读展示）
 - 往 ESI 设备库里加新型号模块
+- 把解密后的工程重新加密（请在 Sysmac Studio 里另存为并勾选工程文件密码保护）
 
 ## 安装
 
@@ -34,36 +36,48 @@
 3. 验证：
 
 ```bash
-python smc2kit.py --help
+python scripts/smc2kit.py --help
 ```
 
 ## 快速开始
 
 ```bash
 # 1. 先解包，看清工程里有什么
-python smc2kit.py parse "工程.smc2" _parsed
+python scripts/smc2kit.py parse "工程.smc2" _parsed
 
 # 2. 查一个变量在哪些地方被写
-python smc2kit.py xref "Chop_Status" --out _parsed --write-only
+python scripts/smc2kit.py xref "Chop_Status" --out _parsed --write-only
 
 # 3. 改一处设置（IP 会同步四处）
-python smc2kit.py patch setting "工程.smc2" --out "工程_new.smc2" --ip 192.168.0.50
+python scripts/smc2kit.py patch setting "工程.smc2" --out "工程_new.smc2" --ip 192.168.0.50
 
 # 4. 新建一个程序并挂到任务（任务名每个工程不同，先 parse 查「任务分布」）
-python smc2kit.py patch newpou "工程_new.smc2" --out "工程_new2.smc2" \
+python scripts/smc2kit.py patch newpou "工程_new.smc2" --out "工程_new2.smc2" \
   --name TestPrg --kind program --task <你的任务名>
 
 # 5. 对比，确认只动了预期文件
-python smc2kit.py snapshot "工程.smc2" "工程_new2.smc2"
+python scripts/smc2kit.py snapshot "工程.smc2" "工程_new2.smc2"
 ```
 
-完整用法见 [使用说明.md](使用说明.md)。
+### 带工程文件密码的工程
+
+另存为时勾选“工程文件密码保护”的 `.smc2`，可以直接加 `--password`：
+
+```bash
+python scripts/smc2kit.py parse "加密工程.smc2" _parsed --password 你的密码
+python scripts/smc2kit.py decrypt "加密工程.smc2" --out "解密后.smc2" --password 你的密码
+```
+
+解密后的普通工程可继续 `xref` / `snapshot` / `patch`。本工具只负责解密读取，不负责重新加密。
+
+完整用法见 [references/使用说明.md](references/使用说明.md)。
 
 ## 安全约定
 
 - **原工程永不覆盖**：所有写入命令都必须指定 `--out` 新文件名，且不能与源工程相同（同路径会把源文件截断，工具会拒绝）。
 - 写完自动逐条比对，除目标文件外任何变化都会报错并中止。
 - 建议动手前先 `snapshot` 存一份基线。
+- 工程文件密码是文件级 AES 加密（`key = MD5(password)`，固定 IV）；算法较弱，请使用强密码。它不是控制器“设置用户账号”的在线认证，`smc2kit` 不连 PLC。
 
 ## 几个容易踩的坑
 
@@ -83,9 +97,11 @@ python smc2kit.py snapshot "工程.smc2" "工程_new2.smc2"
 ## 目录
 
 ```
-smc2kit.py           工具本体
-使用说明.md          完整用法
-SKILL.md             给 AI 助手用的技能描述（可选）
+scripts/smc2kit.py       工具本体
+scripts/smc_crypto.py    工程文件密码解密
+references/使用说明.md   完整用法
+SKILL.md                 给 AI 助手用的技能描述（可选）
+CHANGELOG.md             版本记录
 ```
 
 ## 许可
