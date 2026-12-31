@@ -25,9 +25,10 @@ python "<技能目录>/scripts/smc2kit.py" <子命令> ...
 | 能改 | 不能改 |
 |---|---|
 | 已有 POU 的 ST 代码体 | 下载到 PLC、在线修改 |
+| LD 段内嵌 ST 末尾追加代码（`patch ldst`） |  |
 | 已有变量表加声明 | 新建任务、改任务分配 |
 | 已有参数字段的数值 | 改模块型号 / 增删模块 / 重建 PDO 映射 |
-| 控制器设置（IP 四处同步、OPC UA / FINS / CIP / FTP / SNMP 等字段） | 梯形图本体（会被拒绝） |
+| 控制器设置（IP 四处同步、OPC UA / FINS / CIP / FTP / SNMP 等字段） | 梯形图本体触点 / 连线（会被拒绝） |
 | IO 映射变量名（全局变量表中 `AT=ECAT://` 的行） | |
 | 新建 POU 空壳（Program / FB / Function） | |
 | 新建 STRUCT / ENUM / UNION | |
@@ -152,6 +153,15 @@ python smc2kit.py patch code <工程.smc2> --out <新.smc2> \
 
 代码文件必须 UTF-8。目标 POU 本体必须是 ST 类型。
 
+### 往 LD 段内嵌 ST 末尾追加代码
+
+```bash
+python smc2kit.py patch ldst <工程.smc2> --out <新.smc2> \
+  --pou <POU名> --body <PouBody段名子串> --st <追加代码.st>
+```
+
+`--body` 省略时取第一个含内嵌 ST 的段。采用最小字节插入，保留 BOM、`H` / `W` 和转义风格；内置断言失败即回滚。禁止手工用 `json.dumps` 重写 LD 段 JSON（见第 9b 条）。
+
 ### 加变量
 
 ```bash
@@ -198,7 +208,8 @@ python smc2kit.py patch dtype <工程.smc2> --out <新.smc2> \
 5b. **挂任务的两个格式要求**：任务 XML 的 `AssociatedProgramData.IniFileTrackingId` 必须是 **32 位小写无横线**（等于 Program 实体 trackingId 去横线）；带横线时 Sysmac 编译能过但任务树里不显示该程序，极难发现。oem 里任务的 `NexAssociatedProgram` 缩进沿用同级已有条目。工具已处理。
 7. **`parse` 会清空输出目录里的旧 `.st`**：解析到同一目录时不会残留上一次的 POU，`xref` 不会搜到已删除的代码。
 8. **数据保护 POU 无法解析**：个别 POU 的代码体是 Sysmac 数据保护（Data Protection）加密的 `<EncryptedFile>`，`parse` 会原样输出 XML，`xref` 搜不到其内容。这是 POU 级数据保护，和“工程文件密码”不是一回事；后者用 `--password` 可解。
-9. **梯形图只做只读展示**：`parse` 导出的梯形图行统一带 `//[LD] ` 前缀（内容是 `LD:变量 ; ST:变量` 这种指令清单），`xref` 会跳过这些行，不影响 ST 变量的读写判断。梯形图本体不能用 `patch code` 改。
+9. **梯形图只做只读展示**：`parse` 导出的梯形图行统一带 `//[LD] ` 前缀（内容是 `LD:变量 ; ST:变量` 这种指令清单），`xref` 会跳过这些行，不影响 ST 变量的读写判断。梯形图本体触点 / 连线不能用 `patch code` 改；往已有内嵌 ST（LD 段 JSON 的 `CLs[0].TXT`）末尾追加代码用 `patch ldst`。
+9b. **LD 段内嵌 ST 禁止整文件重序列化**：LD 段 JSON 带 UTF-8 BOM，固定使用 `\u0009` / `\u000d\u000a` / `\/` 转义，`H` / `W` 是块尺寸。手工用 `json.dumps` 重序列化会把转义改成 `\t` / `\r\n` / `/`，Sysmac Studio 打开后整段内嵌 ST 显示空白（看起来像代码被删光）。`patch ldst` 已内置最小字节插入与 BOM / H / W / 原 TXT 前缀断言，需要改内嵌 ST 一律走它，不要自己重序列化 LD 段 JSON。
 6. **CRC 与 zip 完整性**：写回后跑一次 `snapshot` 和 `parse` 回读，确认只动了预期条目、源码能正常读出。
 
 ## 完成后的验证

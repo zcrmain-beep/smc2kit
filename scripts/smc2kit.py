@@ -449,6 +449,52 @@ def st_to_body(st):
             '</StructuredTextModel>').encode('utf-8')
 
 
+def append_ld_ist(raw, st_text):
+    """最小字节插入：往 LD 段 IST 的 TXT 末尾追加 ST 代码。
+
+    Sysmac 的 LD 段 JSON 带 UTF-8 BOM，且固定使用 \\u0009 / \\u000d\\u000a / \\/ 转义，
+    H / W 是内嵌 ST 块尺寸。禁止用 json.dumps 整文件重序列化（会把转义风格改掉，
+    Sysmac 打开后整段内嵌 ST 显示空白）。
+    """
+    s = raw.decode('utf-8')
+    key = '"TXT":"'
+    p = s.find(key)
+    if p < 0:
+        raise SystemExit('目标 LD 段没有 TXT 字段')
+    q = p + len(key)
+    while q < len(s):
+        if s[q] == '\\':
+            q += 2
+            continue
+        if s[q] == '"':
+            break
+        q += 1
+    if q >= len(s):
+        raise SystemExit('TXT 字段未闭合')
+    old_txt = s[p + len(key):q]
+    obj = json.loads(s.lstrip('\ufeff'))
+    cl = obj['CLs'][0]
+    if cl.get('__type') != 'IST':
+        raise SystemExit('目标 CLs[0] 不是 IST 内嵌 ST')
+    old_h, old_w = cl.get('H'), cl.get('W')
+    text = st_text.replace('\r\n', '\n').replace('\r', '\n').replace('\n', '\r\n')
+    add = json.dumps(text, ensure_ascii=True).strip('"')
+    add = (add.replace('\\r\\n', '\\u000d\\u000a')
+              .replace('\\t', '\\u0009')
+              .replace('/', '\\/'))
+    sep = '' if old_txt.endswith('\\u000d\\u000a') else '\\u000d\\u000a'
+    new = s[:q] + sep + add + s[q:]
+    if new.encode('utf-8')[:3] != raw[:3]:
+        raise RuntimeError('BOM 被改变')
+    nobj = json.loads(new.lstrip('\ufeff'))
+    ncl = nobj['CLs'][0]
+    if (ncl.get('H'), ncl.get('W')) != (old_h, old_w):
+        raise RuntimeError('H/W 被改变')
+    if not ncl['TXT'].startswith(cl['TXT']):
+        raise RuntimeError('原 TXT 前缀未保留')
+    return new.encode('utf-8')
+
+
 def find_pou(z, base, root, name):
     for p in walk_pous(root):
         if p['name'] == name:
@@ -590,6 +636,32 @@ def cmd_patch(args):
         verify_only_changed(src, args.out, [entry.split('/')[-1]])
         print(f"已写 {args.pou} 代码体：{entry.split('/')[-1]}")
         print(f'输出：{args.out}（原文件未动）')
+        return
+
+    if args.what == 'ldst':
+        p = find_pou(z, base, root, args.pou)
+        if not p:
+            raise SystemExit(f'未找到 POU：{args.pou}')
+        body_names = {el.get('id'): el.get('name', '')
+                      for el in root.iter('Entity') if el.get('type') == 'PouBody'}
+        target = None
+        for bid in p['body_ids']:
+            entry = f"{base}/{bid}.xml"
+            raw = z.read(entry)
+            if '"__type":"IST"' not in raw.decode('utf-8-sig', 'replace'):
+                continue
+            if args.body and args.body not in body_names.get(bid, ''):
+                continue
+            target = entry
+            break
+        if not target:
+            raise SystemExit(f'{args.pou} 未找到含内嵌 ST 的 LD 段')
+        new = append_ld_ist(z.read(target), open(args.st, encoding='utf-8').read())
+        z.close()
+        rewrite_zip(src, args.out, {target: new})
+        verify_only_changed(src, args.out, [target.split('/')[-1]])
+        print(f"已追加内嵌 ST：{args.pou} → {body_names.get(target.split('/')[-1].split('.')[0], target.split('/')[-1])}")
+        print(f'变更条目 1 个；输出：{args.out}（原文件未动）')
         return
 
     if args.what == 'vars':
@@ -1315,7 +1387,7 @@ def main():
     q.add_argument('--password', required=True)
     q.set_defaults(func=cmd_decrypt)
 
-    q = sub.add_parser('patch', help='定点写入：code / vars / dtype / param / io / setting / newpou')
+    q = sub.add_parser('patch', help='定点写入：code / ldst / vars / dtype / param / io / setting / newpou')
     qs = q.add_subparsers(dest='what', required=True)
 
     d = qs.add_parser('dtype', help='在数据类型表加 STRUCT / ENUM / UNION')
@@ -1330,6 +1402,12 @@ def main():
     c.add_argument('smc2'); c.add_argument('--out', required=True)
     c.add_argument('--pou', required=True); c.add_argument('--st', required=True)
     c.set_defaults(func=cmd_patch)
+
+    ld = qs.add_parser('ldst', help='向 LD 段内嵌 ST 末尾最小字节追加 ST 代码')
+    ld.add_argument('smc2'); ld.add_argument('--out', required=True)
+    ld.add_argument('--pou', required=True); ld.add_argument('--st', required=True)
+    ld.add_argument('--body', help='PouBody 段名子串，省略则取第一个含内嵌 ST 的段')
+    ld.set_defaults(func=cmd_patch)
 
     v = qs.add_parser('vars', help='往变量表加声明')
     v.add_argument('smc2'); v.add_argument('--out', required=True)

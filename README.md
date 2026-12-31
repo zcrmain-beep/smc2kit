@@ -18,6 +18,7 @@
 | 新建程序 / 功能块 / 功能空壳，可挂到现有任务 | `patch newpou` |
 | 新建 STRUCT / ENUM / UNION 数据类型 | `patch dtype` |
 | 往已有 POU 写 ST 代码 | `patch code` |
+| 往 LD 段内嵌 ST 末尾追加 ST 代码（最小字节插入） | `patch ldst` |
 | 往已有变量表加变量，VAR_INPUT/OUTPUT 自动分配 Ord | `patch vars` |
 
 ## 不能做什么
@@ -25,7 +26,7 @@
 - 新建任务、改任务分配
 - 下载到 PLC、在线修改
 - 改模块型号 / 增删模块 / 重建 PDO
-- 改梯形图本体（梯形图只做只读展示）
+- 改梯形图本体（触点 / 连线只读；`patch ldst` 仅往已有内嵌 ST 末尾追加代码）
 - 往 ESI 设备库里加新型号模块
 - 把解密后的工程重新加密（请在 Sysmac Studio 里另存为并勾选工程文件密码保护）
 
